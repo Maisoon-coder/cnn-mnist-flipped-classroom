@@ -155,6 +155,15 @@ python -m src.predict --checkpoint outputs/main_seed42_v1/checkpoints/cnn_seed42
                      --image demo/digit7_test0.png
 ```
 
+**要想用自己拍/写的照片预测，必须走专用脚本**：
+
+```bash
+python scripts/predict_photo.py --image 我的字.png
+python scripts/predict_photo.py --image 我的字.png --save-input 处理后.png   # 看模型实际看到什么
+```
+
+原因：`src.predict --invert` 只做"反色 + 补正方形 + 缩到 28×28"。手机照片通常是 800×800、数字只占中间一小块，整体缩小后数字只剩几个像素，**必然认错**。`predict_photo.py` 按 MNIST 的原始做法处理：自动判断极性 → 二值化找墨迹包围盒 → 裁掉留白 → 等比缩放到 20×20 → 居中粘进 28×28 黑底画布。
+
 **耗时参考**（CPU，8 线程）：FC 每轮约 35 秒、CNN 每轮约 45 秒，两个模型各 5 轮合计约 **10 分钟**。
 
 ## 六、数据准备
