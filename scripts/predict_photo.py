@@ -107,12 +107,38 @@ def to_mnist_style(img: Image.Image, box: tuple[int, int, int, int] | None = Non
 
 
 # ---------------------------------------------------------------- 主流程
+CKPT_DIR = ROOT / "outputs" / "main_seed42_v1" / "checkpoints"
+
+
+def run_one(processed: Image.Image, ckpt: Path) -> tuple[int, torch.Tensor, dict]:
+    """在同一张处理后图片上跑一个模型，返回 (预测, 概率, 权重元信息)。"""
+    model, meta = load_model_from_checkpoint(ckpt)
+    x = build_transform()(processed).unsqueeze(0)        # [1,1,28,28]
+    with torch.no_grad():
+        probs = torch.softmax(model(x), dim=1)[0]
+    return int(probs.argmax()), probs, meta
+
+
+def fmt_top3(probs: torch.Tensor) -> str:
+    top = torch.topk(probs, 3)
+    return "  ".join(f"{i}={v * 100:.2f}%" for v, i in
+                     zip(top.values.tolist(), top.indices.tolist()))
+
+
 def main() -> int:
-    ap = argparse.ArgumentParser(description="任意手写数字图片 → MNIST 模型预测")
+    ap = argparse.ArgumentParser(
+        description="任意手写数字图片 → MNIST 模型预测",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="示例：\n"
+               "  python scripts/predict_photo.py --image 我的字.png\n"
+               "  python scripts/predict_photo.py --image 我的字.png --compare   # FC 与 CNN 并排对比\n"
+               "  python scripts/predict_photo.py --image 我的字.png --model fc")
     ap.add_argument("--image", required=True, help="待预测图片路径（png/jpg 均可）")
-    ap.add_argument("--checkpoint",
-                    default=str(ROOT / "outputs/main_seed42_v1/checkpoints/cnn_seed42_last.pt"))
-    ap.add_argument("--model", default=None, choices=["fc", "cnn"], help="默认读权重里的模型名")
+    ap.add_argument("--model", default="cnn", choices=["fc", "cnn"], help="用哪个模型，默认 cnn")
+    ap.add_argument("--compare", action="store_true",
+                    help="同一张图同时跑 FC 与 CNN 并排对比")
+    ap.add_argument("--checkpoint", default=None,
+                    help="手动指定权重路径；不给则用 outputs/main_seed42_v1/checkpoints/<model>_seed42_last.pt")
     ap.add_argument("--box", default=None, help="手动裁剪框 x0,y0,x1,y1（自动裁剪失败时用）")
     ap.add_argument("--save-input", default=None, help="把处理后的 28×28 图另存，用于检查")
     args = ap.parse_args()
@@ -133,25 +159,46 @@ def main() -> int:
         processed.save(args.save_input)
         print(f"处理后的 28×28 输入已保存：{args.save_input}")
 
-    model, meta = load_model_from_checkpoint(args.checkpoint, model_name=args.model)
-    x = build_transform()(processed).unsqueeze(0)        # [1,1,28,28]
-    with torch.no_grad():
-        probs = torch.softmax(model(x), dim=1)[0]
-    pred = int(probs.argmax())
-
-    print("─" * 46)
+    print("─" * 50)
     print(f"图片      {p.name}")
     for k, v in info.items():
         print(f"{k:<10}{v}")
-    print(f"模型      {meta.get('model')}（seed={meta.get('seed')}, epoch={meta.get('epoch')}）")
-    print("─" * 46)
-    print(f"预测结果：{pred}")
-    top = torch.topk(probs, 3)
-    for v, i in zip(top.values.tolist(), top.indices.tolist()):
-        print(f"  {i:<3}{v * 100:>7.2f}%")
-    print("─" * 46)
-    if float(top.values[0]) < 0.60:
-        print("提示：最高概率低于 60%，模型很犹豫——这张图可能偏离 MNIST 的书写风格")
+    print("─" * 50)
+
+    # 同一张 processed 图，喂给一个或两个模型
+    targets = ["fc", "cnn"] if args.compare else [args.model]
+    results = []
+    for name in targets:
+        ckpt = Path(args.checkpoint) if args.checkpoint else CKPT_DIR / f"{name}_seed42_last.pt"
+        if not ckpt.is_file():
+            print(f"[错误] 找不到权重：{ckpt}", file=sys.stderr)
+            return 2
+        pred, probs, meta = run_one(processed, ckpt)
+        results.append((name, pred, probs, meta))
+
+    if len(results) == 1:
+        name, pred, probs, meta = results[0]
+        print(f"模型      {meta.get('model')}（seed={meta.get('seed')}, epoch={meta.get('epoch')}）")
+        print(f"预测结果：{pred}")
+        top = torch.topk(probs, 3)
+        for v, i in zip(top.values.tolist(), top.indices.tolist()):
+            print(f"  {i:<3}{v * 100:>7.2f}%")
+        if float(top.values[0]) < 0.60:
+            print("提示：最高概率低于 60%，模型很犹豫——这张图可能偏离 MNIST 的书写风格")
+    else:
+        print(f"{'模型':<6}{'预测':<6}{'最高概率':>10}   前 3 类")
+        for name, pred, probs, _ in results:
+            print(f"{name.upper():<6}{pred:<6}{float(probs.max()) * 100:>9.2f}%   {fmt_top3(probs)}")
+        fc_pred = results[0][1]
+        cnn_pred = results[1][1]
+        if fc_pred != cnn_pred:
+            print(f"\n★ 两者结论不同：FC 判 {fc_pred}，CNN 判 {cnn_pred}。")
+            print("  这正是'同一张图、不同结构给出不同答案'的直接证据——")
+            print("  可以接着补一句：整体上 FC 97.19%、CNN 99.00%，差距主要来自数字 8。")
+        else:
+            print(f"\n两者都判 {fc_pred}。这张图区分不出结构差异，")
+            print("  若想演示差别，建议换一张 FC 判错、CNN 判对的样本（如测试集索引 233）。")
+    print("─" * 50)
     return 0
 
 
