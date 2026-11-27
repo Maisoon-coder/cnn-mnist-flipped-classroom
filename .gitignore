@@ -245,3 +245,7 @@ outputs/smoke_check/
 
 # PPT 分页文件需要入库（仅限 slides/）
 !slides/*.pptx
+
+# 根目录散落的临时图片（demo/figures 里的 png 不受影响）
+/*.jpg
+/*.jpeg
