@@ -164,6 +164,19 @@ python scripts/predict_photo.py --image 我的字.png --save-input 处理后.png
 
 原因：`src.predict --invert` 只做"反色 + 补正方形 + 缩到 28×28"。手机照片通常是 800×800、数字只占中间一小块，整体缩小后数字只剩几个像素，**必然认错**。`predict_photo.py` 按 MNIST 的原始做法处理：自动判断极性 → 二值化找墨迹包围盒 → 裁掉留白 → 等比缩放到 20×20 → 居中粘进 28×28 黑底画布。
 
+**批量测试并输出准确率**（比"测一张"有说服力）：
+
+```bash
+# 直接从 MNIST 随机抽 N 张，标签自带
+python scripts/predict_many.py --mnist 2000 --seed 0 --model both
+
+# 外部图片文件夹：文件名里带数字（如 digit7_a.png），或给 --labels 标签表
+python scripts/predict_many.py --dir 我的图片 --model both --out results.csv
+```
+
+实测：随机 2000 张 → FC **97.45%**、CNN **99.05%**，且数字 8 的差距同样是 **+7.3 个百分点**，
+与 10000 张全量的 97.19% / 99.00% 一致。小样本（几十张）会有波动，别用小样本反推全量结论。
+
 **耗时参考**（CPU，8 线程）：FC 每轮约 35 秒、CNN 每轮约 45 秒，两个模型各 5 轮合计约 **10 分钟**。
 
 ## 六、数据准备
